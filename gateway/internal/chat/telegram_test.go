@@ -284,7 +284,7 @@ func TestTheRequestExpiresOnItsOwn(t *testing.T) {
 
 func TestAStaleStartRequestIsRefused(t *testing.T) {
 	h := newHarness(t)
-	h.queue(h.message(1, 42, "카메라", h.clock.Now().Add(-31*time.Minute)))
+	h.queue(h.message(1, 42, "카메라", h.clock.Now().Add(-151*time.Minute)))
 	if err := h.bot.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,23 @@ func TestAStaleStartRequestIsRefused(t *testing.T) {
 		t.Fatal("a request from before the Mac slept turned the camera on")
 	}
 	texts := h.api.texts(42)
-	if len(texts) != 1 || !strings.Contains(texts[0], "31분 전") || !strings.Contains(texts[0], "다시 보내세요") {
+	if len(texts) != 1 || !strings.Contains(texts[0], "151분 전") || !strings.Contains(texts[0], "다시 보내세요") {
+		t.Fatalf("unexpected reply: %v", texts)
+	}
+}
+
+// The Mac slept 112 minutes between macOS's own wakes on 2026-11-28, and a request sent an
+// hour earlier was refused under the old 30-minute limit.
+func TestARequestThatWaitedForAMaintenanceWakeStartsTheCamera(t *testing.T) {
+	h := newHarness(t)
+	h.queue(h.message(1, 42, "카메라", h.clock.Now().Add(-61*time.Minute)))
+	if err := h.bot.Poll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(h.demandFile); err != nil {
+		t.Fatalf("a request that waited 61 minutes for the wake must turn the camera on: %v", err)
+	}
+	if texts := h.api.texts(42); len(texts) == 0 || !strings.Contains(texts[0], "카메라를 켭니다") {
 		t.Fatalf("unexpected reply: %v", texts)
 	}
 }
@@ -717,13 +733,13 @@ func TestRecordingSentWhileTheMacSleptIsDroppedAndAMissingPathIsReported(t *test
 	}
 	file := filepath.Join(t.TempDir(), "recording-demand.json")
 	h.bot.RecordingFile = file
-	h.queue(h.message(3, 42, "녹화 3시간", h.clock.Now().Add(-31*time.Minute)))
+	h.queue(h.message(3, 42, "녹화 3시간", h.clock.Now().Add(-151*time.Minute)))
 	if err := h.bot.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	texts := h.api.texts(42)
 	if len(texts) != 3 || !strings.Contains(texts[0], "원격 녹화 기능이 없습니다") || !strings.Contains(texts[1], "원격 녹화 기능이 없습니다") ||
-		!strings.Contains(texts[2], "31분 전에 보낸 녹화 요청이라 무시했습니다") {
+		!strings.Contains(texts[2], "151분 전에 보낸 녹화 요청이라 무시했습니다") {
 		t.Fatalf("unexpected replies: %v", texts)
 	}
 	if _, err := os.Stat(file); err == nil {
@@ -837,7 +853,7 @@ func TestDisplayOffTurnsTheDisplayOffAndDropsOldRequests(t *testing.T) {
 	}
 	calls := 0
 	h.bot.DisplayOff = func(context.Context) error { calls++; return nil }
-	h.queue(h.message(2, 42, "화면 꺼", h.clock.Now()), h.message(3, 42, "화면 끄기", h.clock.Now().Add(-31*time.Minute)))
+	h.queue(h.message(2, 42, "화면 꺼", h.clock.Now()), h.message(3, 42, "화면 끄기", h.clock.Now().Add(-151*time.Minute)))
 	if err := h.bot.Poll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -846,7 +862,7 @@ func TestDisplayOffTurnsTheDisplayOffAndDropsOldRequests(t *testing.T) {
 	}
 	texts := h.api.texts(42)
 	if len(texts) != 3 || !strings.Contains(texts[0], "화면 끄기 기능이 없습니다") || !strings.Contains(texts[1], "화면을 껐습니다") ||
-		!strings.Contains(texts[2], "31분 전에 보낸 화면 끄기 요청이라 무시했습니다") {
+		!strings.Contains(texts[2], "151분 전에 보낸 화면 끄기 요청이라 무시했습니다") {
 		t.Fatalf("unexpected replies: %v", texts)
 	}
 }
@@ -968,7 +984,7 @@ func TestADiagnosisCutOffBySleepIsSentAfterTheNextStart(t *testing.T) {
 
 func TestAnOldUnfinishedDiagnosisIsDropped(t *testing.T) {
 	h := newHarness(t)
-	old := h.clock.Now().Add(-31 * time.Minute)
+	old := h.clock.Now().Add(-151 * time.Minute)
 	h.bot.Diagnose = func(context.Context) string { return "report" }
 	h.bot.load()
 	h.bot.setPendingDiagnose(&old)

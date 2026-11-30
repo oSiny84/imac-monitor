@@ -89,7 +89,10 @@ type Bot struct {
 	PollTimeout     time.Duration
 	RenewEvery      time.Duration
 	StartupTimeout  time.Duration
-	StalenessLimit  time.Duration
+	// Requests that wait longer than this while the Mac sleeps are dropped. macOS's own
+	// maintenance wakes come up to about 2 h apart (seen 87 and 112 min on 2026-11-28), so the
+	// limit is longer than that; a Mac that was off for hours still ignores old requests.
+	StalenessLimit time.Duration
 	// A sleep request older than this was sent while the Mac slept and is dropped, so the
 	// wake that delivers it does not send the Mac straight back to sleep.
 	SleepStaleness time.Duration
@@ -172,7 +175,7 @@ func New(config Config, origin, demandFile, statusFile, stateFile string) *Bot {
 		PollTimeout:     25 * time.Second,
 		RenewEvery:      5 * time.Second,
 		StartupTimeout:  60 * time.Second,
-		StalenessLimit:  30 * time.Minute,
+		StalenessLimit:  150 * time.Minute,
 		SleepStaleness:  2 * time.Minute,
 		RecordingHours:  2,
 		WakeSettle:      2 * time.Second,
