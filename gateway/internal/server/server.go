@@ -186,6 +186,7 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("GET /api/recordings", s.requireSession(http.HandlerFunc(s.listRecordings)))
 	mux.Handle("GET /api/recordings/{id}/thumbnail", s.requireSession(http.HandlerFunc(s.serveThumbnail)))
 	mux.Handle("PUT /api/recordings/{id}/protection", s.requireSession(http.HandlerFunc(s.setRecordingProtection)))
+	mux.Handle("POST /api/recordings/delete", s.requireSession(http.HandlerFunc(s.deleteRecordings)))
 	mux.Handle("DELETE /api/recordings/{id}", s.requireSession(http.HandlerFunc(s.deleteRecording)))
 	mux.Handle("GET /recordings/{id}", s.requireSession(http.HandlerFunc(s.serveRecording)))
 	mux.Handle("HEAD /recordings/{id}", s.requireSession(http.HandlerFunc(s.serveRecording)))

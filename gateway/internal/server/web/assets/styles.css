@@ -81,6 +81,10 @@ form button { width: 100%; margin-top: 1rem; }
 .recording-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; padding: 0 1rem .75rem; }
 .recording-protect { font-size: .85rem; }
 .recording-delete { font-size: .85rem; }
+.recording-select { min-height: 0; margin: 0 auto 0 0; }
+.recording-bulk { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .5rem 0 1rem; }
+.recording-bulk button { width: auto; margin-top: 0; font-size: .85rem; }
+.recording-bulk .protected-filter { margin-right: auto; }
 .danger { color: #ffd4d4; background: #4a2020; }
 .danger:disabled { color: #8d7a7a; background: #2a2222; cursor: not-allowed; }
 .recording-protection-state.protected { color: #e1cfa4; }

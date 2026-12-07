@@ -87,6 +87,11 @@
         <p id="protection-warning" class="archive-notice" role="status" hidden></p>
         <p id="protection-message" class="archive-hint" role="status" aria-live="polite"></p>
         <p id="recording-results" class="archive-hint" role="status" aria-live="polite"></p>
+        <div class="recording-bulk">
+          <label class="protected-filter"><input id="select-page" type="checkbox">이 페이지 모두 선택</label>
+          <button id="delete-selected" class="secondary danger" type="button" disabled>선택 삭제</button>
+          <button id="delete-all" class="secondary danger" type="button" disabled>전체 삭제</button>
+        </div>
         <div id="recordings" class="recordings"></div>
         <p id="recordings-empty" class="empty" hidden>저장된 녹화가 없습니다.</p>
         <nav class="recording-pages" aria-label="녹화 페이지">
@@ -137,7 +142,7 @@
         </span>
         <span class="recording-description"><span class="recording-date"></span><span class="recording-size"></span><span class="recording-protection-state archive-hint"></span><span class="archive-hint">눌러서 재생 / 닫기</span></span>
       </button>
-      <div class="recording-actions"><button class="recording-protect secondary" type="button">중요 녹화로 보호</button><a class="recording-download secondary" download>원본 MP4 다운로드</a><button class="recording-delete secondary danger" type="button">삭제</button></div>
+      <div class="recording-actions"><label class="recording-select protected-filter"><input class="recording-check" type="checkbox">선택</label><button class="recording-protect secondary" type="button">중요 녹화로 보호</button><a class="recording-download secondary" download>원본 MP4 다운로드</a><button class="recording-delete secondary danger" type="button">삭제</button></div>
       <video controls preload="none" playsinline hidden></video>
     </article>
   </template>

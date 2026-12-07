@@ -3,7 +3,8 @@
 
   const state = { csrfToken: "", liveLoaded: false, view: "live", mediaReachable: null, statusCheck: 0, recordingsCheck: 0,
     recordingOffset: 0, recordingLimit: 50, recordingRange: {}, recordingsLoading: false, recordingHasMore: false,
-    protectionWrites: new Set(), wakingSince: 0, wakeCheck: null, recordingError: false, lastHealth: null };
+    protectionWrites: new Set(), wakingSince: 0, wakeCheck: null, recordingError: false, lastHealth: null,
+    selected: new Set(), recordingTotal: 0, bulkDeleting: false };
   const loginPanel = document.querySelector("#login-panel");
   const app = document.querySelector("#app");
   const connection = document.querySelector("#connection");
@@ -25,6 +26,9 @@
   const nextRecordings = document.querySelector("#next-recordings");
   const protectedOnly = document.querySelector("#protected-only");
   const protectionMessage = document.querySelector("#protection-message");
+  const selectPage = document.querySelector("#select-page");
+  const deleteSelected = document.querySelector("#delete-selected");
+  const deleteAll = document.querySelector("#delete-all");
   const liveQuality = document.querySelector("#live-quality");
   const recordHours = document.querySelector("#record-hours");
   const recordStart = document.querySelector("#record-start");
@@ -91,6 +95,8 @@
     state.recordingRange = {};
     state.recordingHasMore = false;
     state.recordingsLoading = false;
+    state.recordingTotal = 0;
+    state.bulkDeleting = false;
     recordingResults.textContent = "";
     updateRecordingPages();
     app.hidden = true;
@@ -293,6 +299,7 @@
       if (state.csrfToken !== session || check !== state.recordingsCheck) return;
       recordingsEmpty.hidden = result.recordings.length !== 0;
       state.recordingHasMore = result.hasMore;
+      state.recordingTotal = result.total;
       document.querySelector("#protection-summary").textContent = `전체 보관함 보호: ${result.protectedCount}개 · ${formatBytes(result.protectedBytes)}`;
       const protectionWarning = document.querySelector("#protection-warning");
       protectionWarning.hidden = !result.protectionWarning;
@@ -342,8 +349,16 @@
         const protectedNow = recording.protected && recording.protectionAvailable;
         remove.disabled = protectedNow || !recording.protectionAvailable || !recording.protectionSupported || state.protectionWrites.has(recording.id);
         remove.title = protectedNow ? "보호된 녹화는 먼저 보호를 해제해야 삭제할 수 있습니다" : "";
+        const check = card.querySelector(".recording-check");
+        check.disabled = remove.disabled;
+        check.dataset.id = recording.id;
+        check.title = remove.title;
+        check.addEventListener("change", () => {
+          if (check.checked) state.selected.add(recording.id); else state.selected.delete(recording.id);
+          updateBulkDelete();
+        });
         remove.addEventListener("click", async () => {
-          if (remove.disabled || state.protectionWrites.has(recording.id)) return;
+          if (remove.disabled || state.bulkDeleting || state.protectionWrites.has(recording.id)) return;
           if (!confirm("이 녹화를 삭제할까요? 되돌릴 수 없습니다. 필요하면 먼저 다운로드하세요.")) return;
           const writes = state.protectionWrites;
           writes.add(recording.id);
@@ -397,6 +412,7 @@
   }
 
   function clearRecordings() {
+    state.selected = new Set();
     for (const video of recordingsContainer.querySelectorAll("video")) {
       video.pause(); video.removeAttribute("src"); video.load();
     }
@@ -408,7 +424,77 @@
     previousRecordings.disabled = state.recordingsLoading || state.recordingOffset === 0;
     nextRecordings.disabled = state.recordingsLoading || !state.recordingHasMore;
     document.querySelector("#recording-page").textContent = `${Math.floor(state.recordingOffset / state.recordingLimit) + 1} 페이지`;
+    updateBulkDelete();
   }
+
+  function updateBulkDelete() {
+    const busy = state.recordingsLoading || state.bulkDeleting;
+    const selectable = [...recordingsContainer.querySelectorAll(".recording-check")].filter((check) => !check.disabled);
+    for (const check of selectable) check.checked = state.selected.has(check.dataset.id);
+    const count = state.selected.size;
+    deleteSelected.textContent = count ? `선택 삭제 (${count})` : "선택 삭제";
+    deleteSelected.disabled = busy || count === 0;
+    selectPage.disabled = busy || selectable.length === 0;
+    selectPage.checked = selectable.length > 0 && selectable.every((check) => check.checked);
+    const filtered = Boolean(state.recordingRange.from || state.recordingRange.to);
+    deleteAll.textContent = filtered ? "검색 결과 전체 삭제" : "전체 삭제";
+    // With "protected only" every listed recording is protected, so there is nothing to delete.
+    deleteAll.disabled = busy || state.recordingTotal === 0 || Boolean(state.recordingRange.protected);
+  }
+
+  function bulkDeleteSummary(result) {
+    const parts = [`${result.deleted}개 삭제했습니다.`];
+    if (result.protected) parts.push(`보호된 녹화 ${result.protected}개는 남겼습니다.`);
+    if (result.skipped) parts.push(`정리 중인 파일 ${result.skipped}개는 건너뛰었습니다.`);
+    if (result.missing) parts.push(`이미 없던 녹화 ${result.missing}개.`);
+    if (result.failed) parts.push(`${result.failed}개는 보호 상태를 확인하지 못해 삭제하지 않았습니다. iMac 진단 로그를 확인하세요.`);
+    return parts.join(" ");
+  }
+
+  async function runBulkDelete(body) {
+    const session = state.csrfToken;
+    state.bulkDeleting = true;
+    updateBulkDelete();
+    protectionMessage.textContent = "삭제 중…";
+    try {
+      const result = await request("/api/recordings/delete", { method: "POST", body: JSON.stringify(body) });
+      if (state.csrfToken === session) protectionMessage.textContent = bulkDeleteSummary(result);
+    } catch (error) {
+      if (state.csrfToken === session) protectionMessage.textContent = error.message;
+    } finally {
+      if (state.csrfToken === session) {
+        state.bulkDeleting = false;
+        // The current page may now be past the end of the list.
+        state.recordingOffset = 0;
+        refreshRecordings();
+      }
+    }
+  }
+
+  selectPage.addEventListener("change", () => {
+    for (const check of recordingsContainer.querySelectorAll(".recording-check")) {
+      if (check.disabled) continue;
+      if (selectPage.checked) state.selected.add(check.dataset.id); else state.selected.delete(check.dataset.id);
+    }
+    updateBulkDelete();
+  });
+  deleteSelected.addEventListener("click", () => {
+    if (deleteSelected.disabled || state.selected.size === 0) return;
+    if (!confirm(`선택한 녹화 ${state.selected.size}개를 삭제할까요? 되돌릴 수 없습니다. 필요하면 먼저 다운로드하세요.`)) return;
+    runBulkDelete({ ids: [...state.selected] });
+  });
+  deleteAll.addEventListener("click", () => {
+    if (deleteAll.disabled) return;
+    const filtered = Boolean(state.recordingRange.from || state.recordingRange.to);
+    const scope = filtered ? `검색한 날짜의 녹화 ${state.recordingTotal}개` : `녹화 ${state.recordingTotal}개 전부`;
+    const answer = prompt(`${scope}를 삭제합니다. 보호된 녹화는 남습니다. 되돌릴 수 없습니다.\n계속하려면 "삭제"라고 입력하세요.`);
+    if (answer === null) return;
+    if (answer.trim() !== "삭제") { protectionMessage.textContent = "입력이 달라 삭제하지 않았습니다."; return; }
+    const body = { all: true };
+    if (state.recordingRange.from) body.from = state.recordingRange.from;
+    if (state.recordingRange.to) body.to = state.recordingRange.to;
+    runBulkDelete(body);
+  });
 
   function dateBoundary(value, nextDay) {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new Error("날짜를 확인해 주세요.");

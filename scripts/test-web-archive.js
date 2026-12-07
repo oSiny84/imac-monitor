@@ -15,6 +15,7 @@ class Element {
     this.value = "";
     this.disabled = false;
     this.checked = false;
+    this.dataset = {};
     const classes = new Set();
     this.classList = {
       add: (value) => classes.add(value), remove: (value) => classes.delete(value),
@@ -27,6 +28,7 @@ class Element {
   append(child) { this.children.push(child); }
   querySelectorAll(selector) {
     if (selector === "button") return this.children;
+    if (selector === ".recording-check") return this.children.map((card) => card.querySelector(".recording-check"));
     return selector === "video" ? this.children.map((card) => card.video) : selector === "img" ? this.children.map((card) => card.image) : [];
   }
   pause() { this.paused = true; }
@@ -45,12 +47,13 @@ async function fixture(mediaOnline, options = {}) {
     "protection-warning", "protection-message", "retention-warning", "live-quality", "live-waiting", "recording-mode",
     "record-hours", "record-start", "record-stop", "record-state", "audio-state", "slim-state",
     "talk-button", "talk-volume", "talk-volume-value", "talk-state",
-    "debug-view", "debug-checks", "debug-state", "debug-command", "debug-output"];
+    "debug-view", "debug-checks", "debug-state", "debug-command", "debug-output",
+    "select-page", "delete-selected", "delete-all"];
   const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
   elements["recording-template"].content = { firstElementChild: { cloneNode() {
     const card = new Element();
     card.video = new Element();
-    const fields = Object.fromEntries([".recording-date", ".recording-size", ".recording-summary", ".recording-thumbnail", ".thumbnail-placeholder", ".recording-download", ".recording-protect", ".recording-protection-state", ".recording-delete"]
+    const fields = Object.fromEntries([".recording-date", ".recording-size", ".recording-summary", ".recording-thumbnail", ".thumbnail-placeholder", ".recording-download", ".recording-protect", ".recording-protection-state", ".recording-delete", ".recording-check"]
       .map((selector) => [selector, new Element()]));
     card.image = fields[".recording-thumbnail"];
     card.querySelector = (selector) => selector === "video" ? card.video : fields[selector];
@@ -69,7 +72,7 @@ async function fixture(mediaOnline, options = {}) {
     demands: [], failDemand: false, timeout: null, now: 1000,
     recording: null, recordingUntil: "2026-11-08T13:00:00Z", recordingStarts: [], recordingStops: [], failRecording: false,
     confirmUnprotect: true, protectionRequests: [], blockProtection: false, finishProtection: null, failProtection: false,
-    deleteRequests: [], failDelete: false, checkRuns: [], failCheck: false,
+    deleteRequests: [], failDelete: false, bulkRequests: [], promptAnswer: null, checkRuns: [], failCheck: false,
     recordingRequests: [], blockRecordings: false, pendingRecordings: [], recordings: [
       { id: "example.mp4", startedAt: "2026-10-20T03:00:00Z", sizeBytes: 1024, url: "/recordings/example.mp4",
         protected: false, protectionSupported: true, protectionAvailable: true,
@@ -106,6 +109,15 @@ async function fixture(mediaOnline, options = {}) {
         protectedCount: protectedItems.length, protectedBytes: protectedItems.reduce((sum, item) => sum + item.sizeBytes, 0) };
       if (api.blockRecordings) return new Promise((resolve) => api.pendingRecordings.push(() => resolve(response(result))));
       return response(result);
+    }
+    if (url === "/api/recordings/delete") {
+      const body = JSON.parse(options.body);
+      api.bulkRequests.push({ body, options });
+      const doomed = body.all ? api.recordings.filter((item) => (!body.from || item.startedAt >= body.from) && (!body.to || item.startedAt < body.to))
+        : api.recordings.filter((item) => body.ids.includes(item.id));
+      const kept = doomed.filter((item) => item.protected);
+      api.recordings = api.recordings.filter((item) => item.protected || !doomed.includes(item));
+      return response({ deleted: doomed.length - kept.length, protected: kept.length, skipped: 0, missing: 0, failed: 0 });
     }
     if (options.method === "DELETE" && url.startsWith("/api/recordings/")) {
       api.deleteRequests.push({ url, options });
@@ -146,6 +158,7 @@ async function fixture(mediaOnline, options = {}) {
     Date: class extends Date { static now() { return api.now; } },
     console: { warn() {} },
     confirm: () => api.confirmUnprotect,
+    prompt: () => api.promptAnswer,
     setInterval: (callback) => { api.interval = callback; },
     setTimeout: (callback) => { api.timeout = callback; return 1; },
     clearTimeout: () => { api.timeout = null; },
@@ -303,6 +316,67 @@ test("delete asks first, sends CSRF, stays disabled for protected recordings and
   await flush();
   assert.equal(elements.recordings.children.length, 2, "a refused delete leaves the card");
   assert.match(elements["protection-message"].textContent, /먼저 보호를 해제하세요/);
+});
+
+test("selected and all deletes ask first, skip protected recordings and report what was kept", async () => {
+  const { elements, api } = await fixture(false);
+  const add = (id, startedAt, protectedNow = false) => api.recordings.push({ id, startedAt, sizeBytes: 100, url: `/recordings/${id}`,
+    protected: protectedNow, protectionSupported: true, protectionAvailable: true,
+    thumbnailURL: `/api/recordings/${id}/thumbnail`, downloadURL: `/recordings/${id}?download=1` });
+  add("b.mp4", "2026-10-21T03:00:00Z");
+  add("keep.mp4", "2026-10-22T03:00:00Z", true);
+  elements["refresh-recordings"].listeners.click();
+  await flush();
+  assert.equal(elements["delete-selected"].disabled, true, "nothing selected yet");
+  assert.equal(elements["delete-all"].textContent, "전체 삭제");
+  const checkOf = (id) => elements.recordings.children.find((card) => card.querySelector(".recording-check").dataset.id === id).querySelector(".recording-check");
+  assert.equal(checkOf("keep.mp4").disabled, true, "a protected recording cannot be selected");
+
+  elements["select-page"].checked = true;
+  elements["select-page"].listeners.change();
+  assert.equal(elements["delete-selected"].textContent, "선택 삭제 (2)");
+  api.confirmUnprotect = false;
+  elements["delete-selected"].listeners.click();
+  await flush();
+  assert.equal(api.bulkRequests.length, 0, "cancelling the dialog deletes nothing");
+  api.confirmUnprotect = true;
+  elements["delete-selected"].listeners.click();
+  await flush();
+  assert.deepEqual(api.bulkRequests[0].body.ids.sort(), ["b.mp4", "example.mp4"]);
+  assert.equal(api.bulkRequests[0].options.headers.get("X-CSRF-Token"), "session-one");
+  assert.equal(elements.recordings.children.length, 1, "the list is refreshed without the deleted recordings");
+  assert.equal(elements["delete-selected"].textContent, "선택 삭제", "the selection is cleared");
+
+  add("c.mp4", "2026-10-23T03:00:00Z");
+  elements["recording-from"].value = "2026-10-23";
+  elements["recording-to"].value = "2026-10-23";
+  elements["recording-filter"].listeners.submit({ preventDefault() {} });
+  await flush();
+  assert.equal(elements["delete-all"].textContent, "검색 결과 전체 삭제");
+  api.promptAnswer = "아니";
+  elements["delete-all"].listeners.click();
+  await flush();
+  assert.equal(api.bulkRequests.length, 1, "a wrong confirmation word deletes nothing");
+  assert.match(elements["protection-message"].textContent, /입력이 달라/);
+  api.promptAnswer = "삭제";
+  elements["delete-all"].listeners.click();
+  await flush();
+  const ranged = api.bulkRequests[1].body;
+  assert.equal(ranged.all, true);
+  assert.ok(ranged.from && ranged.to && !ranged.ids, "delete all sends the searched range, not ids");
+  assert.deepEqual(api.recordings.map((item) => item.id), ["keep.mp4"]);
+
+  elements["clear-recording-filter"].listeners.click();
+  await flush();
+  elements["delete-all"].listeners.click();
+  await flush();
+  assert.deepEqual(api.bulkRequests[2].body, { all: true });
+  assert.match(elements["protection-message"].textContent, /0개 삭제했습니다\. 보호된 녹화 1개는 남겼습니다\./);
+
+  elements["protected-only"].checked = true;
+  elements["recording-filter"].listeners.submit({ preventDefault() {} });
+  await flush();
+  assert.equal(elements["delete-all"].disabled, true, "protected-only lists nothing that can be deleted");
 });
 
 test("protect writes explicit state with CSRF, prevents duplicate clicks and survives list refresh", async () => {
