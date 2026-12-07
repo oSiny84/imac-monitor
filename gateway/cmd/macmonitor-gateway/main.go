@@ -23,6 +23,7 @@ import (
 	"macmonitor.local/gateway/internal/chat"
 	"macmonitor.local/gateway/internal/config"
 	"macmonitor.local/gateway/internal/diag"
+	"macmonitor.local/gateway/internal/publicip"
 	"macmonitor.local/gateway/internal/recordings"
 	webserver "macmonitor.local/gateway/internal/server"
 	"macmonitor.local/gateway/internal/speaker"
@@ -85,6 +86,7 @@ func serve(arguments []string) {
 
 	// The bot is optional and follows telegram.json on its own, so a missing or broken file
 	// never stops the web server. The process ends with the app, which also ends the bot.
+	publicAddress := publicip.New()
 	go chat.Supervise(context.Background(), cfg.TelegramFile, 10*time.Second, func(telegram chat.Config) *chat.Bot {
 		bot := chat.New(telegram, chat.DescribeOrigins(cfg.AllowedOrigins()), cfg.LiveDemandFile, cfg.MonitoringStatusFile,
 			filepath.Join(filepath.Dir(cfg.LiveDemandFile), "telegram-state.json"))
@@ -95,6 +97,8 @@ func serve(arguments []string) {
 		bot.DisplayOff = displayOff
 		bot.RecordingFile = cfg.RecordingDemandFile
 		bot.Speak = player.Say
+		bot.PublicIP = publicAddress.Lookup
+		bot.ExternalHosts = chat.ExternalHosts(cfg.AllowedOrigins())
 		return bot
 	}, log.Printf)
 

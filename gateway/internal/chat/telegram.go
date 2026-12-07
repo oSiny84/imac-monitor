@@ -33,7 +33,7 @@ var ErrConflict = errors.New("another process is already polling this bot token"
 const helpText = `명령어 (띄어쓰기는 상관없습니다)
 · 카메라 — 카메라를 켜고 웹 링크를 받습니다. 10분 동안 유지합니다.
 · 그만 — 카메라 요청을 끝냅니다.
-· 상태 — 앱 상태를 봅니다.
+· 상태 — 앱 상태와 집의 외부 IP를 봅니다.
 · 진단 — 잠자기·깨어남 기록과 카메라 상태를 봅니다.
 · 녹화 / 녹화 3시간 — 원격 녹화를 시작합니다(기본 2시간, 1~24시간). 웹을 닫아도 계속됩니다.
 · 녹화 중지 — 원격 녹화를 끝냅니다.
@@ -81,6 +81,12 @@ type Bot struct {
 	Speak func(ctx context.Context, text string, volume int) error
 	// Puts the Mac to sleep; nil when the gateway cannot.
 	SleepMac func(context.Context) error
+	// Asks an outside service for the home's public IP address; nil leaves it out of 상태.
+	PublicIP func(context.Context) (string, error)
+	// The hosts of the configured addresses for use outside home, compared with the public IP.
+	ExternalHosts []string
+	// Resolves a DDNS name among ExternalHosts.
+	LookupHost func(ctx context.Context, host string) ([]string, error)
 	// The window closes this long after the last web viewer renewal, or this long after it
 	// opened when no viewer ever came.
 	ViewerGone      time.Duration
@@ -178,6 +184,7 @@ func New(config Config, origin, demandFile, statusFile, stateFile string) *Bot {
 		StalenessLimit:  150 * time.Minute,
 		SleepStaleness:  2 * time.Minute,
 		RecordingHours:  2,
+		LookupHost:      net.DefaultResolver.LookupHost,
 		WakeSettle:      2 * time.Second,
 		SleepDelay:      3 * time.Second,
 	}
@@ -251,7 +258,7 @@ func (b *Bot) handle(ctx context.Context, item update) {
 	now := b.Now()
 	switch classify(msg.Text) {
 	case commandStatus:
-		b.reply(ctx, b.statusText(now))
+		b.reply(ctx, b.statusText(ctx, now))
 	case commandDiagnose:
 		// Read-only, so a request queued while the Mac slept is still worth answering on wake.
 		if b.Diagnose == nil {
@@ -368,6 +375,17 @@ func DescribeOrigins(origins []string) string {
 		parts = append(parts, label+" "+origin)
 	}
 	return strings.Join(parts, " · ")
+}
+
+// ExternalHosts lists the hosts of the origins meant for use outside home.
+func ExternalHosts(origins []string) []string {
+	var hosts []string
+	for _, origin := range origins {
+		if parsed, err := url.Parse(origin); err == nil && parsed.Hostname() != "" && !isHomeAddress(parsed.Hostname()) {
+			hosts = append(hosts, parsed.Hostname())
+		}
+	}
+	return hosts
 }
 
 func isHomeAddress(host string) bool {
@@ -598,7 +616,7 @@ func (b *Bot) confirmCameraStart(ctx context.Context, requestedAt time.Time) str
 	}
 }
 
-func (b *Bot) statusText(now time.Time) string {
+func (b *Bot) statusText(ctx context.Context, now time.Time) string {
 	status := health.Read(b.StatusFile, now)
 	label := describe(status)
 	text := "상태: " + label
@@ -626,7 +644,60 @@ func (b *Bot) statusText(now time.Time) string {
 	if until != nil && now.Before(*until) {
 		text += fmt.Sprintf(" · 채팅 시청 요청 %d분 남음", int(until.Sub(now).Minutes())+1)
 	}
+	return text + b.publicIPText(ctx)
+}
+
+// publicIPText names the home's public IP and warns when no configured outside address points
+// at it, because then the page cannot be opened from outside until the setting is updated.
+func (b *Bot) publicIPText(ctx context.Context) string {
+	if b.PublicIP == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	address, err := b.PublicIP(ctx)
+	if err != nil {
+		b.Logf("telegram: public IP lookup failed: %v", err)
+		return " · 외부 IP 확인 실패"
+	}
+	text := " · 외부 IP " + address
+	var differing []string
+	for _, host := range b.ExternalHosts {
+		switch match := b.pointsAt(ctx, host, address); {
+		case match == nil:
+			// A name that did not resolve proves nothing either way.
+		case *match:
+			return text
+		default:
+			differing = append(differing, host)
+		}
+	}
+	if len(differing) > 0 {
+		text += " (설정된 밖에서 주소 " + strings.Join(differing, ", ") + "와 다릅니다. 밖에서 접속이 안 되면 주소를 다시 설정하세요)"
+	}
 	return text
+}
+
+// pointsAt reports whether host is or resolves to address; nil when a name cannot be resolved.
+func (b *Bot) pointsAt(ctx context.Context, host, address string) *bool {
+	match := false
+	if ip := net.ParseIP(host); ip != nil {
+		match = ip.Equal(net.ParseIP(address))
+		return &match
+	}
+	if b.LookupHost == nil {
+		return nil
+	}
+	resolved, err := b.LookupHost(ctx, host)
+	if err != nil {
+		return nil
+	}
+	for _, candidate := range resolved {
+		if net.ParseIP(candidate).Equal(net.ParseIP(address)) {
+			match = true
+		}
+	}
+	return &match
 }
 
 var stateLabels = map[string]string{
@@ -662,7 +733,7 @@ func (b *Bot) sendDiagnosis(ctx context.Context, note string) {
 	if note != "" {
 		report += note + "\n"
 	}
-	report += b.statusText(b.Now()) + "\n\n" + b.Diagnose(ctx)
+	report += b.statusText(ctx, b.Now()) + "\n\n" + b.Diagnose(ctx)
 	parts := splitMessage(b.redact(report), maxMessageRunes)
 	for index, part := range parts {
 		if len(parts) > 1 {

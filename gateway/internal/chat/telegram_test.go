@@ -451,6 +451,61 @@ func TestStatusAndHelpReplies(t *testing.T) {
 	}
 }
 
+func TestStatusNamesThePublicIPAndWarnsWhenTheOutsideAddressIsOld(t *testing.T) {
+	cases := []struct {
+		name       string
+		hosts      []string
+		lookupErr  error
+		want       string
+		wantAbsent string
+	}{
+		{name: "matching IP", hosts: []string{"198.51.100.20"}, want: " · 외부 IP 198.51.100.20", wantAbsent: "다릅니다"},
+		{name: "matching DDNS", hosts: []string{"home.example.net"}, want: " · 외부 IP 198.51.100.20", wantAbsent: "다릅니다"},
+		{name: "old IP", hosts: []string{"203.0.113.9"}, want: "외부 IP 198.51.100.20 (설정된 밖에서 주소 203.0.113.9와 다릅니다"},
+		{name: "one of two matches", hosts: []string{"203.0.113.9", "home.example.net"}, want: "외부 IP 198.51.100.20", wantAbsent: "다릅니다"},
+		{name: "unresolvable name", hosts: []string{"gone.example.net"}, want: "외부 IP 198.51.100.20", wantAbsent: "다릅니다"},
+		{name: "no outside address", want: "외부 IP 198.51.100.20", wantAbsent: "다릅니다"},
+		{name: "lookup fails", hosts: []string{"203.0.113.9"}, lookupErr: errors.New("offline"), want: " · 외부 IP 확인 실패", wantAbsent: "다릅니다"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.writeStatus(t, func(*health.Snapshot) {})
+			h.bot.ExternalHosts = tc.hosts
+			h.bot.PublicIP = func(context.Context) (string, error) {
+				if tc.lookupErr != nil {
+					return "", tc.lookupErr
+				}
+				return "198.51.100.20", nil
+			}
+			h.bot.LookupHost = func(_ context.Context, host string) ([]string, error) {
+				if host == "home.example.net" {
+					return []string{"198.51.100.20"}, nil
+				}
+				return nil, errors.New("no such host")
+			}
+			h.queue(h.message(1, 42, "상태", h.clock.Now()))
+			if err := h.bot.Poll(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			texts := h.api.texts(42)
+			if len(texts) != 1 || !strings.HasPrefix(texts[0], "상태: 카메라 켜짐") || !strings.Contains(texts[0], tc.want) {
+				t.Fatalf("status reply %q lacks %q", texts, tc.want)
+			}
+			if tc.wantAbsent != "" && strings.Contains(texts[0], tc.wantAbsent) {
+				t.Fatalf("status reply %q must not contain %q", texts[0], tc.wantAbsent)
+			}
+		})
+	}
+}
+
+func TestExternalHostsLeavesOutHomeAddresses(t *testing.T) {
+	got := ExternalHosts([]string{"https://192.168.0.5:8443", "https://imac.local", "https://203.0.113.9:8443", "https://home.example.net"})
+	if strings.Join(got, ",") != "203.0.113.9,home.example.net" {
+		t.Fatalf("ExternalHosts = %v", got)
+	}
+}
+
 func TestAnotherPollerIsReportedAsConflict(t *testing.T) {
 	h := newHarness(t)
 	h.api.conflict = true
